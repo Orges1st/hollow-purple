@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hollow Purple: hand tracking experience</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:#05060f;color:#e8e9ff;font-family:'Chakra Petch',system-ui,sans-serif}
+canvas{position:fixed;inset:0;display:block}
+.glass{background:#0c0f2699;border:1px solid #8b7cff40;backdrop-filter:blur(10px);border-radius:12px}
+#hud{position:fixed;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;display:flex;gap:8px;flex-wrap:wrap;font-size:13px}
+.chip{padding:7px 12px;opacity:.45}.chip.on{opacity:1;box-shadow:0 0 18px currentColor}
+#l{color:#ff5570}#r{color:#4db8ff}#b{color:#b57bff}
+#bar{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(440px,92vw);padding:12px 14px;font-size:14px}
+#track{height:6px;margin-top:8px;background:#ffffff18;border-radius:4px;overflow:hidden}
+#fill{height:100%;width:0;background:linear-gradient(90deg,#2aa8ff,#a34dff,#ff3b5c)}
+#start{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:18px;text-align:center;padding:24px;background:radial-gradient(circle,#1a1450,#05060f 70%)}
+h1{font-size:clamp(40px,10vw,88px);line-height:1;text-shadow:0 0 30px #9b4dff}
+button{font:600 16px 'Chakra Petch',sans-serif;color:#fff;background:#6d28d9;border:0;border-radius:10px;padding:14px 26px;cursor:pointer;box-shadow:0 0 28px #8b3dff}
+#swap{padding:7px 12px;font-size:13px;margin-left:auto;background:#ffffff18;box-shadow:none}
+#err{color:#ff8fa0;max-width:36ch}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="hud">
+  <span class="chip glass" id="s">Camera off</span>
+  <span class="chip glass" id="l">LEFT HAND</span>
+  <span class="chip glass" id="r">RIGHT HAND</span>
+  <span class="chip glass" id="b">BOTH HANDS</span>
+  <button id="swap">Swap colors</button>
+</div>
+<div id="bar" class="glass"><div id="msg">Activate the camera to begin</div><div id="track"><div id="fill"></div></div></div>
+<div id="start">
+  <h1>Hollow Purple</h1>
+  <p>Point both index fingers, bring them together, then pull them apart.</p>
+  <button id="go">Activate Camera</button>
+  <p id="err" role="alert"></p>
+  <small>Video stays on your device. Fan-made project.</small>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+const $ = id => document.getElementById(id);
+const MOBILE = matchMedia('(pointer:coarse)').matches;
+const BLUE = new THREE.Color(0x1e90ff), RED = new THREE.Color(0xff1f45), PURPLE = new THREE.Color(0x9b30ff);
+
+const renderer = new THREE.WebGLRenderer({antialias:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const cam = new THREE.OrthographicCamera(0,1,1,0,-2000,2000);
+const video = document.createElement('video');
+video.muted = true; video.playsInline = true;
+
+// Background: mirrored camera feed with space distortion and shockwave
+const bgU = {map:{value:new THREE.VideoTexture(video)}, live:{value:0}, res:{value:new THREE.Vector2(1,1)},
+  vid:{value:new THREE.Vector2(4,3)}, orb:{value:new THREE.Vector3()}, wave:{value:new THREE.Vector4(0,0,9,0)}, time:{value:0}};
+const bg = new THREE.Mesh(new THREE.PlaneGeometry(1,1), new THREE.ShaderMaterial({uniforms:bgU, depthWrite:false, depthTest:false,
+  vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy*2.,0,1);}`,
+  fragmentShader:`uniform sampler2D map;uniform float live,time;uniform vec2 res,vid;uniform vec3 orb;uniform vec4 wave;varying vec2 v;
+  void main(){vec2 p=v*res;
+   vec2 d=p-orb.xy;float r=length(d),k=orb.z>0.?exp(-r/(orb.z*1.6)):0.;
+   p+=normalize(d+.001)*sin(r*.07-time*14.)*k*14.;
+   vec2 w=p-wave.xy;float ring=exp(-pow((length(w)-wave.z*1400.)/45.,2.))*max(0.,1.-wave.z)*wave.w;
+   p-=normalize(w+.001)*ring*40.;
+   float s=max(res.x/vid.x,res.y/vid.y);vec2 u=(p-res*.5)/(vid*s)+.5;u.x=1.-u.x;
+   vec3 c=live>0.?texture2D(map,u).rgb*vec3(.42,.45,.62):vec3(.02,.025,.06);
+   gl_FragColor=vec4(c+vec3(.6,.35,1.)*(ring+k*.18),1);}`}));
+bg.frustumCulled = false; bg.renderOrder = -1; scene.add(bg);
+
+const add = {transparent:true, blending:THREE.AdditiveBlending, depthWrite:false, depthTest:false};
+function makeOrb(color){
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2,2), new THREE.ShaderMaterial({...add,
+    uniforms:{col:{value:color}, time:{value:0}},
+    vertexShader:`varying vec2 v;void main(){v=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1);}`,
+    fragmentShader:`uniform vec3 col;uniform float time;varying vec2 v;
+    void main(){float r=length(v)*3.,a=atan(v.y,v.x);
+     float n=sin(a*5.+time*7.+r*6.)*sin(a*9.-time*11.-r*4.);
+     float core=smoothstep(.55,.1,r),body=smoothstep(1.15,.7,r+n*.14);
+     float glow=exp(-r*1.7)*1.3,wave=pow(max(0.,sin(r*9.-time*9.)),8.)*exp(-r*1.4);
+     vec3 c=col*(body*(.75+.4*n)+glow+wave)+vec3(1,.92,1)*core;
+     gl_FragColor=vec4(c*smoothstep(3.,1.8,r),1);}`}));
+  m.visible = false; scene.add(m); return m;
+}
+const orbs = {R:makeOrb(BLUE), L:makeOrb(RED)}, big = makeOrb(PURPLE), shot = makeOrb(PURPLE);
+const rings = [0,1,2].map(i => { const m = new THREE.Mesh(new THREE.RingGeometry(.97,1,96),
+  new THREE.MeshBasicMaterial({...add, color:0xc9a0ff, side:THREE.DoubleSide})); m.visible=false; scene.add(m); return m; });
+
+// Particles
+const N = MOBILE ? 500 : 1400, pos = new Float32Array(N*3), col = new Float32Array(N*3), parts = [];
+const pg = new THREE.BufferGeometry();
+pg.setAttribute('position', new THREE.BufferAttribute(pos,3));
+pg.setAttribute('color', new THREE.BufferAttribute(col,3));
+const points = new THREE.Points(pg, new THREE.PointsMaterial({...add, size:3.5, vertexColors:true}));
+points.frustumCulled = false; scene.add(points);
+let next = 0;
+function emit(x,y,color,radius,speed,count){
+  for(let i=0;i<count;i++){
+    const a = Math.random()*6.283, v = speed*(.3+Math.random());
+    parts[next] = {x:x+Math.cos(a)*radius, y:y+Math.sin(a)*radius, vx:Math.cos(a)*v-Math.sin(a)*v*.8, vy:Math.sin(a)*v+Math.cos(a)*v*.8, life:1, c:color};
+    next = (next+1) % N;
+  }
+}
+
+// Lightning
+const SEG = 600, lp = new Float32Array(SEG*6), lg = new THREE.BufferGeometry();
+lg.setAttribute('position', new THREE.BufferAttribute(lp,3));
+const bolts = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({...add, color:0xd8c4ff}));
+bolts.frustumCulled = false; scene.add(bolts);
+let segs = 0;
+function bolt(ax,ay,bx,by,jit){
+  let px=ax, py=ay;
+  for(let i=1;i<=9 && segs<SEG;i++){
+    const j = i<9 ? jit : 0, x = ax+(bx-ax)*i/9+(Math.random()-.5)*j, y = ay+(by-ay)*i/9+(Math.random()-.5)*j;
+    lp.set([px,py,0,x,y,0], segs++*6); px=x; py=y;
+  }
+}
+function arcs(p,r,n){ for(let i=0;i<n;i++){ const a=Math.random()*6.283, e=r*(1.3+Math.random());
+  bolt(p.x,p.y,p.x+Math.cos(a)*e,p.y+Math.sin(a)*e,r*.6); } }
+
+let W=1, H=1;
+function resize(){ W=innerWidth; H=innerHeight; renderer.setSize(W,H); cam.right=W; cam.top=H; cam.updateProjectionMatrix(); bgU.res.value.set(W,H); }
+addEventListener('resize', resize); resize();
+
+// Hand tracking
+let landmarker, swapped=false, lastVideo=-1;
+const hands = {L:null, R:null};
+const toScreen = p => { const s=Math.max(W/video.videoWidth, H/video.videoHeight), dw=video.videoWidth*s, dh=video.videoHeight*s;
+  return {x:W/2+(.5-p.x)*dw, y:H/2+(.5-p.y)*dh}; };
+const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+
+function track(now){
+  if(!landmarker || video.readyState<2 || video.currentTime===lastVideo) return;
+  lastVideo = video.currentTime;
+  const res = landmarker.detectForVideo(video, now);
+  const found = res.landmarks.map((lm,i) => {
+    const p = lm.map(toScreen), w=p[0];
+    // the raw frame is not mirrored, so MediaPipe's "Left" is the user's right hand
+    return {p, side:res.handednesses[i][0].categoryName==='Left'?'R':'L', tip:p[8], size:dist(w,p[9]),
+      pointing:dist(w,p[8]) > dist(w,p[6])*1.12, dir:{x:p[8].x-p[5].x, y:p[8].y-p[5].y}};
+  });
+  if(found.length===2 && found[0].side===found[1].side){
+    found.sort((a,b)=>a.tip.x-b.tip.x); found[0].side='L'; found[1].side='R';
+  }
+  if(swapped) found.forEach(h => h.side = h.side==='L'?'R':'L');
+  for(const k of ['L','R']){
+    const h = found.find(f=>f.side===k), old = hands[k];
+    if(h){
+      if(old){ h.tip = {x:old.tip.x+(h.tip.x-old.tip.x)*.7, y:old.tip.y+(h.tip.y-old.tip.y)*.7}; }
+      h.seen = now; hands[k] = h;
+    } else if(old && now-old.seen>500) hands[k] = null; // short grace: touching hands often hide each other
+  }
+}
+
+// Fusion and attack
+let charge=0, cooldown=0, shake=0, proj=null, mid={x:0,y:0}, aim={x:0,y:1}, last=performance.now();
+function shockwave(p,power){ bgU.wave.value.set(p.x,p.y,0,power); shake=18*power; emit(p.x,p.y,PURPLE,10,600,250); }
+function place(m,p,r,t){ m.visible=true; m.position.set(p.x,p.y,0); m.scale.setScalar(r*3); m.material.uniforms.time.value=t; }
+
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt = Math.min((now-last)/1000, .05), t = now/1000; last = now;
+  track(now);
+  segs = 0; bgU.time.value = t; bgU.orb.value.z = 0;
+  bgU.wave.value.z += dt*1.4; cooldown = Math.max(0, cooldown-dt);
+  [orbs.L,orbs.R,big,shot,...rings].forEach(m => m.visible=false);
+
+  const L = hands.L, R = hands.R, lit = k => hands[k] && (hands[k].pointing || charge>0);
+  $('l').classList.toggle('on', !!L); $('r').classList.toggle('on', !!R); $('b').classList.toggle('on', !!(L&&R));
+  let msg = landmarker ? 'Raise a hand and point with your index finger' : $('msg').textContent;
+  const size = L&&R ? (L.size+R.size)/2 : 80, d = L&&R ? dist(L.tip,R.tip) : Infinity;
+
+  if(cooldown>0) msg = `Recharging: ${cooldown.toFixed(1)}s`;
+  else if(L && R && lit('L') && lit('R') && d<size*1.3){
+    mid = {x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2};
+    const before = charge; charge = Math.min(100, charge+dt*45);
+    if(before<100 && charge===100) shockwave(mid, 1);
+  } else if(charge>=35 && L && R && d>size*2.8){
+    const x=L.dir.x+R.dir.x, y=L.dir.y+R.dir.y, len=Math.hypot(x,y);
+    aim = len>size*.3 ? {x:x/len, y:y/len} : {x:0, y:1};
+    proj = {x:mid.x, y:mid.y, age:0, r:size*(.5+charge/100)};
+    shockwave(mid, 1.2); charge = 0; cooldown = 4;
+  } else if(!L || !R) charge = Math.max(0, charge-dt*60);
+
+  const fusing = charge>0;
+  if(fusing && L && R && d>=size*1.3) mid = {x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2};
+
+  for(const k of ['L','R']){
+    if(!lit(k) || cooldown>0 || charge>=60) continue;
+    const h=hands[k], c=k==='R'?BLUE:RED;
+    let p = h.tip, pull = 0;
+    if(L && R && d<size*3.5) pull = Math.max(charge/60, (size*3.5-d)/(size*2.2)*.45);
+    if(pull){ const m={x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2}; pull=Math.min(pull,1);
+      p={x:p.x+(m.x-p.x)*pull, y:p.y+(m.y-p.y)*pull}; bolt(p.x,p.y,m.x,m.y,30); }
+    const r = Math.max(22, h.size*.32);
+    place(orbs[k], p, r, t); arcs(p, r, 3); emit(p.x,p.y,c,r*.8,70,MOBILE?2:5);
+    msg = L&&R ? 'Bring your index fingers together' : 'Now raise your other hand';
+  }
+
+  if(fusing){
+    const r = size*(.25+charge/100*.75)*(1+Math.sin(t*25)*.04);
+    place(big, mid, r, t); arcs(mid, r, 4+charge/12|0);
+    emit(mid.x,mid.y,PURPLE,r*2,-90,MOBILE?4:10);
+    rings.forEach((m,i) => { m.visible=true; m.position.set(mid.x,mid.y,0); m.scale.setScalar(r*(1.3+i*.3));
+      m.rotation.set(t*(1.3+i*.5)+i, t*(2-i*.4), t); });
+    bgU.orb.value.set(mid.x, mid.y, r); shake = Math.max(shake, charge/30);
+    msg = charge<35 ? `Charging ${charge|0}%` : `Charge ${charge|0}%. Pull your hands apart to fire`;
+  }
+
+  if(proj){
+    proj.age += dt; const v = 900*(.3+proj.age*2);
+    proj.x += aim.x*v*dt; proj.y += aim.y*v*dt; proj.r *= 1+dt*1.6;
+    place(shot, proj, proj.r, t); arcs(proj, proj.r, 6);
+    emit(proj.x,proj.y,PURPLE,proj.r,120,MOBILE?15:40);
+    bgU.orb.value.set(proj.x, proj.y, proj.r); shake = Math.max(shake,8);
+    msg = 'Hollow Purple';
+    if(proj.age>1.3) proj = null;
+  }
+
+  for(let i=0;i<N;i++){
+    const p = parts[i];
+    if(!p || p.life<=0){ col.fill(0,i*3,i*3+3); continue; }
+    p.life -= dt*1.6; p.x += p.vx*dt; p.y += p.vy*dt;
+    const f = Math.max(p.life,0);
+    pos.set([p.x,p.y,0], i*3); col.set([p.c.r*f+f*.2, p.c.g*f+f*.1, p.c.b*f+f*.2], i*3);
+  }
+  pg.attributes.position.needsUpdate = pg.attributes.color.needsUpdate = lg.attributes.position.needsUpdate = true;
+  lg.setDrawRange(0, segs*2);
+
+  shake *= Math.pow(.02, dt);
+  cam.position.set((Math.random()-.5)*shake, (Math.random()-.5)*shake, 0);
+  $('msg').textContent = msg;
+  $('fill').style.width = charge+'%';
+  renderer.render(scene, cam);
+}
+requestAnimationFrame(frame);
+
+$('swap').onclick = () => { swapped=!swapped; hands.L=hands.R=null; };
+$('go').onclick = async () => {
+  const go=$('go'); go.disabled=true; go.textContent='Loading…'; $('err').textContent='';
+  try{
+    if(!navigator.mediaDevices?.getUserMedia) throw new Error('Open this page over https or localhost to use the camera.');
+    video.srcObject = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}}});
+    await video.play();
+    const V = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FilesetResolver, HandLandmarker} = await import(V+'/vision_bundle.mjs');
+    landmarker = await HandLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(V+'/wasm'), {
+      baseOptions:{delegate:'GPU', modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+      runningMode:'VIDEO', numHands:2});
+    bgU.vid.value.set(video.videoWidth, video.videoHeight); bgU.live.value = 1;
+    video.onresize = () => bgU.vid.value.set(video.videoWidth, video.videoHeight);
+    $('start').hidden = true; $('s').textContent='Tracking active'; $('s').classList.add('on');
+  }catch(e){
+    video.srcObject?.getTracks().forEach(x=>x.stop());
+    $('err').textContent = e.name==='NotAllowedError' ? 'Camera blocked. Allow camera access in your browser settings, then try again.'
+      : e.name==='NotFoundError' ? 'No camera found. Connect one and try again.'
+      : 'Could not start: '+e.message;
+    go.disabled=false; go.textContent='Activate Camera';
+  }
+};
+</script>
+</body>
+</html>
