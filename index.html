@@ -35,7 +35,7 @@ button{font:600 16px 'Chakra Petch',sans-serif;color:#fff;background:#6d28d9;bor
 <div id="bar" class="glass"><div id="msg">Activate the camera to begin</div><div id="track"><div id="fill"></div></div></div>
 <div id="start">
   <h1>Hollow Purple</h1>
-  <p>Point both index fingers, bring them together, then pull them apart.</p>
+  <p>Point both index fingers, touch the fingertips, then flick to fire.</p>
   <button id="go">Activate Camera</button>
   <p id="err" role="alert"></p>
   <small>Video stays on your device. Fan-made project.</small>
@@ -155,10 +155,13 @@ function track(now){
   }
 }
 
-// Fusion and attack
-let charge=0, cooldown=0, shake=0, proj=null, mid={x:0,y:0}, aim={x:0,y:1}, last=performance.now();
+// Fusion and attack: touch fingertips, then flick to launch
+let charge=0, fusing=false, armed=false, idle=0, cooldown=0, shake=0, proj=null, boom=null, mid={x:0,y:0}, last=performance.now();
+const flash = document.body.appendChild(document.createElement('div'));
+flash.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle,#fff,#b266ff 45%,#2a0066)';
 function shockwave(p,power){ bgU.wave.value.set(p.x,p.y,0,power); shake=18*power; emit(p.x,p.y,PURPLE,10,600,250); }
 function place(m,p,r,t){ m.visible=true; m.position.set(p.x,p.y,0); m.scale.setScalar(r*3); m.material.uniforms.time.value=t; }
+function reset(){ charge=0; fusing=armed=false; idle=0; }
 
 function frame(now){
   requestAnimationFrame(frame);
@@ -168,57 +171,73 @@ function frame(now){
   bgU.wave.value.z += dt*1.4; cooldown = Math.max(0, cooldown-dt);
   [orbs.L,orbs.R,big,shot,...rings].forEach(m => m.visible=false);
 
-  const L = hands.L, R = hands.R, lit = k => hands[k] && (hands[k].pointing || charge>0);
+  const L = hands.L, R = hands.R, any = [L,R].filter(Boolean);
   $('l').classList.toggle('on', !!L); $('r').classList.toggle('on', !!R); $('b').classList.toggle('on', !!(L&&R));
   let msg = landmarker ? 'Raise a hand and point with your index finger' : $('msg').textContent;
-  const size = L&&R ? (L.size+R.size)/2 : 80, d = L&&R ? dist(L.tip,R.tip) : Infinity;
+  const size = any.length ? any.reduce((n,h)=>n+h.size,0)/any.length : 80;
+  const d = L&&R ? dist(L.tip,R.tip) : Infinity;
+  const center = L&&R ? {x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2} : null;
+  const busy = cooldown>0 || proj || boom;
 
-  if(cooldown>0) msg = `Recharging: ${cooldown.toFixed(1)}s`;
-  else if(L && R && lit('L') && lit('R') && d<size*1.3){
-    mid = {x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2};
-    const before = charge; charge = Math.min(100, charge+dt*45);
-    if(before<100 && charge===100) shockwave(mid, 1);
-  } else if(charge>=35 && L && R && d>size*2.8){
-    const x=L.dir.x+R.dir.x, y=L.dir.y+R.dir.y, len=Math.hypot(x,y);
-    aim = len>size*.3 ? {x:x/len, y:y/len} : {x:0, y:1};
-    proj = {x:mid.x, y:mid.y, age:0, r:size*(.5+charge/100)};
-    shockwave(mid, 1.2); charge = 0; cooldown = 4;
-  } else if(!L || !R) charge = Math.max(0, charge-dt*60);
+  if(!busy && !fusing && L && R && L.pointing && R.pointing && d<size*.6){ fusing=true; mid=center; }
 
-  const fusing = charge>0;
-  if(fusing && L && R && d>=size*1.3) mid = {x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2};
-
-  for(const k of ['L','R']){
-    if(!lit(k) || cooldown>0 || charge>=60) continue;
-    const h=hands[k], c=k==='R'?BLUE:RED;
-    let p = h.tip, pull = 0;
-    if(L && R && d<size*3.5) pull = Math.max(charge/60, (size*3.5-d)/(size*2.2)*.45);
-    if(pull){ const m={x:(L.tip.x+R.tip.x)/2, y:(L.tip.y+R.tip.y)/2}; pull=Math.min(pull,1);
-      p={x:p.x+(m.x-p.x)*pull, y:p.y+(m.y-p.y)*pull}; bolt(p.x,p.y,m.x,m.y,30); }
-    const r = Math.max(22, h.size*.32);
-    place(orbs[k], p, r, t); arcs(p, r, 3); emit(p.x,p.y,c,r*.8,70,MOBILE?2:5);
-    msg = L&&R ? 'Bring your index fingers together' : 'Now raise your other hand';
+  if(!fusing && !busy){
+    for(const k of ['L','R']){
+      const h=hands[k]; if(!h || !h.pointing) continue;
+      let p=h.tip;
+      const pull = center ? Math.max(0, Math.min(1,(size*2-d)/(size*1.4)))*.5 : 0;
+      if(pull){ p={x:p.x+(center.x-p.x)*pull, y:p.y+(center.y-p.y)*pull}; bolt(p.x,p.y,center.x,center.y,20); }
+      const r = Math.max(12, h.size*.2);
+      place(orbs[k], p, r, t); arcs(p, r, 3); emit(p.x,p.y,k==='R'?BLUE:RED,r*.8,50,MOBILE?2:4);
+      msg = L&&R ? 'Touch your index fingertips together' : 'Now raise your other hand';
+    }
   }
 
   if(fusing){
-    const r = size*(.25+charge/100*.75)*(1+Math.sin(t*25)*.04);
-    place(big, mid, r, t); arcs(mid, r, 4+charge/12|0);
-    emit(mid.x,mid.y,PURPLE,r*2,-90,MOBILE?4:10);
+    const before = charge; charge = Math.min(100, charge+dt*60);
+    // after fusion the sphere rides on one pointing finger (right hand first)
+    const holder = [R,L].find(h => h && h.pointing);
+    const target = d<size*1.2 ? center : holder && holder.tip;
+    if(target){ mid={x:mid.x+(target.x-mid.x)*.4, y:mid.y+(target.y-mid.y)*.4}; }
+    if(before<100 && charge===100) shockwave(mid,.8);
+    idle = any.length ? 0 : idle+dt;
+
+    const r = size*(.15+charge/100*.45)*(1+Math.sin(t*25)*.04);
+    place(big, mid, r, t); arcs(mid, r, 7);
+    emit(mid.x,mid.y,PURPLE,r*2,-90,MOBILE?4:9);
     rings.forEach((m,i) => { m.visible=true; m.position.set(mid.x,mid.y,0); m.scale.setScalar(r*(1.3+i*.3));
       m.rotation.set(t*(1.3+i*.5)+i, t*(2-i*.4), t); });
-    bgU.orb.value.set(mid.x, mid.y, r); shake = Math.max(shake, charge/30);
-    msg = charge<35 ? `Charging ${charge|0}%` : `Charge ${charge|0}%. Pull your hands apart to fire`;
+    bgU.orb.value.set(mid.x, mid.y, r);
+
+    msg = charge<100 ? `Fusing ${charge|0}%` : 'Press your thumb to your middle finger, then flick';
+    if(charge===100){
+      const gap = h => dist(h.p[4],h.p[12])/h.size;
+      if(any.some(h => gap(h)<.35)){ armed=true; }
+      else if(armed && any.some(h => gap(h)>.7)){
+        proj = {x:mid.x, y:mid.y, r, age:0}; shockwave(mid,1); reset();
+      }
+      if(armed) msg = 'Flick!';
+    }
+    if(idle>3) reset();
   }
 
-  if(proj){
-    proj.age += dt; const v = 900*(.3+proj.age*2);
-    proj.x += aim.x*v*dt; proj.y += aim.y*v*dt; proj.r *= 1+dt*1.6;
-    place(shot, proj, proj.r, t); arcs(proj, proj.r, 6);
-    emit(proj.x,proj.y,PURPLE,proj.r,120,MOBILE?15:40);
-    bgU.orb.value.set(proj.x, proj.y, proj.r); shake = Math.max(shake,8);
-    msg = 'Hollow Purple';
-    if(proj.age>1.3) proj = null;
+  if(proj){ // flies out of the screen toward you
+    proj.age += dt;
+    const k = Math.min(1, proj.age/1.1), e = k*k*k;
+    const p = {x:proj.x+(W/2-proj.x)*e, y:proj.y+(H/2-proj.y)*e};
+    const r = proj.r + (Math.min(W,H)*.6-proj.r)*e;
+    place(shot, p, r, t); arcs(p, r, 10); emit(p.x,p.y,PURPLE,r,200+600*e,MOBILE?12:30);
+    bgU.orb.value.set(p.x,p.y,r); shake = 4+e*30; msg = 'Hollow Purple';
+    if(k===1){ boom={age:0}; proj=null; shockwave({x:W/2,y:H/2},1.6); shake=60;
+      for(let i=0;i<5;i++) emit(W/2,H/2,i%2?PURPLE:BLUE,20,300+i*350,MOBILE?60:200); }
   }
+
+  if(boom){
+    boom.age += dt;
+    flash.style.opacity = Math.max(0, 1-boom.age/1.2);
+    if(boom.age>1.2){ boom=null; cooldown=3; }
+  }
+  if(cooldown>0) msg = `Recharging: ${cooldown.toFixed(1)}s`;
 
   for(let i=0;i<N;i++){
     const p = parts[i];
@@ -238,7 +257,7 @@ function frame(now){
 }
 requestAnimationFrame(frame);
 
-$('swap').onclick = () => { swapped=!swapped; hands.L=hands.R=null; };
+$('swap').onclick = () => { swapped=!swapped; hands.L=hands.R=null; reset(); };
 $('go').onclick = async () => {
   const go=$('go'); go.disabled=true; go.textContent='Loading…'; $('err').textContent='';
   try{

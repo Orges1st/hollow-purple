@@ -7,8 +7,8 @@ Control blue and red energy with your hands, and fuse them in front of your webc
 ## How to play
 1. Click **Activate Camera** and allow access.
 2. Point with your right index finger (blue) and left index finger (red).
-3. Bring the fingertips together and hold until charged.
-4. Pull your hands apart to fire. It recharges in 4 seconds.
+3. Touch your index fingertips together to create Hollow Purple.
+4. Keep pointing, press your thumb to your middle finger, then flick to fire.
 
 If the colors are on the wrong hands, press **Swap colors**. Good lighting helps tracking.
 
