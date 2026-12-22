@@ -2,7 +2,7 @@
 
 Control blue and red energy with your hands, and fuse them in front of your webcam.
 
-**▶ Live demo:** https://YOUR-USERNAME.github.io/hollow-purple/
+**▶ Live demo:** https://benevolent-wisp-da83ee.netlify.app/
 
 ## How to play
 1. Click **Activate Camera** and allow access.
